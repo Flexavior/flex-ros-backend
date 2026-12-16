@@ -12,7 +12,11 @@ class CrmDashboardBroadcastService
             return;
         }
 
-        broadcast(new CrmDashboardUpdated($reason));
+        try {
+            broadcast(new CrmDashboardUpdated($reason));
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     protected function enabled(): bool

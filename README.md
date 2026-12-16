@@ -260,6 +260,15 @@ GET    /api/v1/auth/me
 GET    /api/v1/dashboard/metrics
 CRUD   /api/v1/leads, /customers, /products-services, …
 GET    /api/v1/inbox/conversations   (inbox.agent middleware)
+
+### User & access documentation (Word)
+
+| Docx | Markdown source |
+|------|-----------------|
+| `docs/docx/15-MSS-CRM-End-User-Guide-Access-Inbox-SSO.docx` | `docs/15-…-End-User-Guide-….md` |
+| `docs/docx/16-MSS-CRM-Technical-Guide-Roles-Inbox-Provisioning.docx` | `docs/16-…-Technical-Guide-….md` |
+
+Regenerate: `powershell -ExecutionPolicy Bypass -File backend\tools\export-user-docs.ps1` (subtitle from `docs/docx/user-access-inbox-docs-version.json`). On major feature releases, bump version per `docs/17-Documentation-Versioning-Release-Policy.md`.
 POST   /api/v1/webhooks/convymes
 GET    /api/v1/integrations/microsoft/callback
 POST   /api/v1/leads/{id}/email
