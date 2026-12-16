@@ -71,8 +71,20 @@ class UserProvisioningController extends Controller
 
         $roleId = Role::where('code', $data['role_code'])->value('id');
         abort_unless($roleId, 422, 'Unknown role.');
+        abort_if($data['role_code'] === Role::ADMIN, 422, 'Assigning admin role is not allowed.');
 
-        abort_if($user->hasRole(Role::ADMIN) && !$request->user()->hasRole(Role::ADMIN), 403);
+        $actorIsAdmin = $request->user()->hasRole(Role::ADMIN);
+        $targetIsAdmin = $user->hasRole(Role::ADMIN);
+        $targetIsPrivileged = $targetIsAdmin || $user->hasRole(Role::CEO);
+
+        abort_if(
+            $targetIsAdmin && !$actorIsAdmin && array_key_exists('is_active', $data) && $data['is_active'] === false,
+            403,
+            'Only admin can deactivate admin users.'
+        );
+
+        // Non-admin actors may never change privileged accounts.
+        abort_if($targetIsPrivileged && !$actorIsAdmin, 403);
 
         $user->role_id = $roleId;
         if (array_key_exists('team_id', $data)) {

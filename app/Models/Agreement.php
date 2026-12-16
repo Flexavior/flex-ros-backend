@@ -9,9 +9,12 @@ class Agreement extends Model
     public const TYPE_NDA = 'nda';
     public const TYPE_MOU = 'mou';
     public const TYPE_CONTRACT = 'contract';
+    public const TYPE_RENEWAL = 'renewal';
+
+    public const TYPES = ['nda', 'mou', 'contract', 'renewal'];
 
     protected $fillable = [
-        'customer_id', 'type', 'title', 'document_url', 'status',
+        'customer_id', 'type', 'title', 'document_url', 'storage_path', 'original_filename', 'status',
         'sent_at', 'signed_at', 'signatory_name', 'signatory_title',
         'value', 'notes', 'created_by',
     ];

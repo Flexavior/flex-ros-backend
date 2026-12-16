@@ -73,6 +73,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('leads', LeadController::class)->middleware('crm.sales');
     Route::post('leads/{lead}/engagements', [LeadController::class, 'storeEngagement'])->middleware('crm.sales');
     Route::post('leads/{lead}/convert', [LeadController::class, 'convert'])->middleware('crm.sales');
+    Route::post('leads/{lead}/reopen', [LeadController::class, 'reopen'])->middleware('crm.sales');
 
     // Appointments
     Route::apiResource('appointments', AppointmentController::class)
@@ -96,6 +97,8 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Agreements (NDA / MoU / Contract)
     Route::apiResource('agreements', AgreementController::class)->middleware('crm.sales');
+    Route::post('agreements/{agreement}/document', [AgreementController::class, 'uploadDocument'])->middleware('crm.sales');
+    Route::get('agreements/{agreement}/document', [AgreementController::class, 'downloadDocument'])->middleware('crm.sales');
 
     // Launch plans & dependencies
     Route::apiResource('launch-plans', LaunchPlanController::class)->middleware('crm.sales');

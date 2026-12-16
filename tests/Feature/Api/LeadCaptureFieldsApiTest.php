@@ -11,6 +11,27 @@ class LeadCaptureFieldsApiTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_senior_staff_can_create_lead_with_name_only(): void
+    {
+        $this->seed(\Database\Seeders\RoleAndUserSeeder::class);
+        $ss = User::where('email', 'senior.staff@mss.test')->first();
+
+        $res = $this->actingAs($ss)->postJson('/api/v1/leads', [
+            'name' => 'Name Only Lead',
+        ]);
+
+        $res->assertCreated()
+            ->assertJsonPath('name', 'Name Only Lead')
+            ->assertJsonPath('owner.id', $ss->id)
+            ->assertJsonStructure(['id', 'current_stage']);
+
+        $this->assertDatabaseHas('leads', [
+            'id' => $res->json('id'),
+            'name' => 'Name Only Lead',
+            'created_by' => $ss->id,
+        ]);
+    }
+
     public function test_create_lead_with_segment_industry_geo(): void
     {
         $this->seed(\Database\Seeders\RoleAndUserSeeder::class);

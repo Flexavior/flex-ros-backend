@@ -7,6 +7,7 @@ use App\Domain\Crm\CrmConfigLimits;
 use App\Domain\Crm\CrmListSearch;
 use App\Domain\Crm\LeadPipelineSyncService;
 use App\Domain\Crm\LeadPicklistService;
+use App\Domain\Crm\LeadReopenService;
 use App\Domain\Crm\ScopeService;
 use App\Models\CrmFieldDefinition;
 use App\Models\Lead;
@@ -122,9 +123,12 @@ class LeadController extends Controller
             'contacts.*.is_primary' => 'nullable|boolean',
         ]);
         $this->validateCustomFieldValues($data['custom_fields'] ?? null, 'lead');
+        $data = $this->normalizeLeadWritePayload($data);
         $this->pipelineSync->syncWritableAttributes($data);
         $this->pipelineSync->backfillCustomerSegmentLabels($data);
         $this->pipelineSync->backfillOrganizationType($data);
+        $this->applyNewLeadPipelineDefaults($data);
+        $this->assertLeadNotWonWithoutCustomer(null, $data);
 
         // Only supervisors+ can assign to someone else; sales always own their leads
         $user = $request->user();
@@ -135,10 +139,12 @@ class LeadController extends Controller
         // Default ownership to the creator when no owner was supplied (or assignment was denied)
         $data['owner_id'] ??= $user->id;
 
+        $data['created_by'] = $user->id;
+
         $lead = Lead::create($data);
         $this->syncContacts($lead, $data['contacts'] ?? null);
 
-        $lead = $lead->load(['owner:id,name', 'contacts'])->loadCount([
+        $lead = $lead->load(['owner:id,name', 'customer:id,client_id', 'contacts'])->loadCount([
             'engagements as idle_touch_count' => function ($q) {
                 $progress = Lead::qualifyProgressOutcomes();
                 $q->where(function ($w) use ($progress) {
@@ -168,7 +174,49 @@ class LeadController extends Controller
         $payload = $this->leadApiResource($lead, detail: true);
         $payload['legacy_picklist_warnings'] = $this->picklists->legacyWarningsForLead($lead);
 
+        $reopen = app(LeadReopenService::class);
+        $payload['can_reopen_steward'] = $reopen->userMayReopen($request->user())
+            && $reopen->isReopenable($lead);
+        $linked = $reopen->resolveLinkedCustomer($lead);
+        $payload['reopen_linked_customer'] = $linked ? [
+            'id' => $linked->id,
+            'client_id' => $linked->client_id,
+            'status' => $linked->status,
+            'is_phantom' => $reopen->customerIsPhantom($linked),
+        ] : null;
+
         return response()->json($payload);
+    }
+
+    /** Steward: return converted / linked lead to open pipeline (retain customer unless phantom soft-delete). */
+    public function reopen(Request $request, Lead $lead, LeadReopenService $reopen)
+    {
+        abort_unless($this->scopeService->canAccessLead($request->user(), $lead), 403);
+
+        $data = $request->validate([
+            'reason' => 'required|string|min:3|max:2000',
+            'current_stage' => 'required|string|max:120',
+            'soft_delete_customer' => 'sometimes|boolean',
+        ]);
+
+        try {
+            $result = $reopen->reopen(
+                $lead,
+                $request->user(),
+                $data['reason'],
+                $data['current_stage'],
+                (bool) ($data['soft_delete_customer'] ?? false),
+            );
+        } catch (ValidationException $e) {
+            throw $e;
+        }
+
+        return response()->json([
+            'lead' => $this->leadApiResource($result['lead'], detail: true),
+            'customer' => $result['customer'],
+            'customer_soft_deleted' => $result['customer_soft_deleted'],
+            'message' => 'Lead returned to pipeline. Customer record retained unless removed as import-only phantom.',
+        ]);
     }
 
     public function update(Request $request, Lead $lead)
@@ -207,9 +255,11 @@ class LeadController extends Controller
             'contacts.*.is_primary' => 'nullable|boolean',
         ]);
         $this->validateCustomFieldValues($data['custom_fields'] ?? null, 'lead');
+        $data = $this->normalizeLeadWritePayload($data);
         $this->pipelineSync->syncWritableAttributes($data);
         $this->pipelineSync->backfillCustomerSegmentLabels($data);
         $this->pipelineSync->backfillOrganizationType($data);
+        $this->assertLeadNotWonWithoutCustomer($lead, $data);
 
         $user = $request->user();
         if (isset($data['owner_id']) && $data['owner_id'] != $user->id && !$user->canApprove()) {
@@ -332,6 +382,8 @@ class LeadController extends Controller
         } catch (\InvalidArgumentException $e) {
             Log::warning('Lead convert rejected', ['lead_id' => $lead->id, 'message' => $e->getMessage()]);
             abort(422, $e->getMessage());
+        } catch (ValidationException $e) {
+            throw $e;
         } catch (\Throwable $e) {
             Log::error('Lead convert failed', ['lead_id' => $lead->id, 'error' => $e->getMessage()]);
             abort(500, 'Conversion failed. Please try again or contact support.');
@@ -464,6 +516,60 @@ class LeadController extends Controller
                 }
             }
         }
+    }
+
+    /**
+     * One lead row per opportunity — Won/converted requires a linked customer from Convert.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    /** @param  array<string, mixed>  $data */
+    private function normalizeLeadWritePayload(array $data): array
+    {
+        foreach ($data as $key => $value) {
+            if (is_string($value) && trim($value) === '') {
+                $data[$key] = null;
+            }
+        }
+
+        unset($data['stage_id']);
+
+        return $data;
+    }
+
+    /**
+     * Open pipeline defaults when client sends name-only create.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function applyNewLeadPipelineDefaults(array &$data): void
+    {
+        if (empty($data['current_stage'])) {
+            $stages = $this->picklists->all()['current_stage'] ?? [];
+            $preferred = collect($stages)->first(fn (string $s) => strcasecmp($s, 'New') === 0);
+            $data['current_stage'] = $preferred ?? $stages[0] ?? 'New';
+        }
+
+        if (empty($data['status'])) {
+            $this->pipelineSync->syncWritableAttributes($data);
+        }
+    }
+
+    private function assertLeadNotWonWithoutCustomer(?Lead $lead, array $data): void
+    {
+        $nextStatus = $data['status'] ?? $lead?->status;
+        if ($nextStatus !== Lead::STATUS_CONVERTED) {
+            return;
+        }
+
+        $customerId = $data['customer_id'] ?? $lead?->customer_id;
+        if ($customerId) {
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            'current_stage' => ['Use Convert to customer to close this lead. One lead ID is kept from Qualified through Convert — do not add a second row or set Won without converting.'],
+        ]);
     }
 
     /** Canonical JSON shape for leads (strips legacy `source`, normalizes stage/source). */
