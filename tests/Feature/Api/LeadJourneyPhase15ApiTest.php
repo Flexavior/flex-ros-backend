@@ -17,7 +17,7 @@ class LeadJourneyPhase15ApiTest extends TestCase
     {
         $this->seed(\Database\Seeders\RoleAndUserSeeder::class);
         $sales = User::where('email', 'sales@mss.test')->first();
-        $lead = Lead::factory()->create(['owner_id' => $sales->id]);
+        $lead = Lead::factory()->create(['owner_id' => $sales->id, 'email' => null, 'phone' => null]);
 
         $res = $this->actingAs($sales)->putJson("/api/v1/leads/{$lead->id}", [
             'contacts' => [
@@ -48,6 +48,10 @@ class LeadJourneyPhase15ApiTest extends TestCase
             'name' => 'Alice',
             'is_primary' => true,
         ]);
+
+        $lead->refresh();
+        $this->assertSame('alice@example.test', $lead->email);
+        $this->assertSame('09111', $lead->phone);
     }
 
     public function test_lead_contacts_reject_multiple_primary_flags(): void

@@ -15,7 +15,7 @@ See also: [project root README](../README.md) · [frontend README](../frontend/R
 
 | Area | Description |
 |------|-------------|
-| **Auth** | Laravel Sanctum bearer tokens (`POST /auth/login`, `GET /auth/me`) |
+| **Auth** | Laravel Sanctum bearer tokens (`POST /auth/login`, `GET /auth/me`); login throttled 5/min per email+IP |
 | **CRM core** | Leads, customers, appointments, products, agreements, launch plans, marketing |
 | **Inbox** | Mirrors ConvyMes (Facebook / Viber / LINE) into MySQL; claim, assign, reply, audit |
 | **ConvyMes integration** | `ConvymesClient` pull/sync; HMAC webhook `POST /webhooks/convymes` |
@@ -110,6 +110,8 @@ php artisan db:seed
 ```
 
 Seeded logins (password `password`): `sales@mss.test`, `cs@mss.test`, `admin@mss.test`, etc. — see root README.
+
+Passwords are stored with **Argon2id** (`HASH_DRIVER=argon2id` in `.env`). Legacy bcrypt hashes still log in; successful login or `db:seed` upgrades them.
 
 ### 4. Run the API
 

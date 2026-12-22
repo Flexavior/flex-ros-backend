@@ -6,6 +6,7 @@ use App\Models\Lead;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
 use Tests\TestCase;
 
 class AuthAndLeadApiTest extends TestCase
@@ -31,6 +32,24 @@ class AuthAndLeadApiTest extends TestCase
             ->assertJsonStructure(['token', 'user' => ['id', 'name', 'role' => ['code']]]);
     }
 
+    public function test_login_rehashes_legacy_bcrypt_password_to_argon2id(): void
+    {
+        $this->seedRoles();
+
+        $user = User::where('email', 'sales@mss.test')->first();
+        $legacyHash = Hash::driver('bcrypt')->make('password');
+        \Illuminate\Support\Facades\DB::table('users')->where('id', $user->id)->update(['password' => $legacyHash]);
+        $this->assertStringStartsWith('$2y$', $legacyHash);
+
+        $this->postJson('/api/v1/auth/login', [
+            'email' => 'sales@mss.test',
+            'password' => 'password',
+        ])->assertOk();
+
+        $user->refresh();
+        $this->assertStringStartsWith('$argon2id$', $user->password);
+    }
+
     // FT-01b: wrong password rejected
     public function test_login_rejects_wrong_password(): void
     {
@@ -40,6 +59,24 @@ class AuthAndLeadApiTest extends TestCase
             'email' => 'sales@mss.test',
             'password' => 'wrong',
         ])->assertStatus(422);
+    }
+
+    public function test_login_is_rate_limited_after_five_attempts(): void
+    {
+        $this->seedRoles();
+
+        for ($i = 0; $i < 5; $i++) {
+            $this->postJson('/api/v1/auth/login', [
+                'email' => 'sales@mss.test',
+                'password' => 'wrong',
+            ])->assertStatus(422);
+        }
+
+        $this->postJson('/api/v1/auth/login', [
+            'email' => 'sales@mss.test',
+            'password' => 'wrong',
+        ])->assertStatus(429)
+            ->assertHeader('Retry-After');
     }
 
     // FT-02: protected route requires auth
@@ -83,6 +120,10 @@ class AuthAndLeadApiTest extends TestCase
                 'name' => 'Prospect A',
                 'company' => 'Acme',
                 'source' => 'viber',
+                'lead_source' => 'Referrals',
+                'current_stage' => 'New',
+                'organization_type' => 'Private School',
+                'product_interest' => 'CRM',
             ]);
 
         $res->assertCreated()

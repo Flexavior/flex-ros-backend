@@ -78,6 +78,10 @@ class AuthController extends Controller
             ]);
         }
 
+        if (config('hashing.rehash_on_login') && Hash::needsRehash($user->password)) {
+            $user->forceFill(['password' => $data['password']])->save();
+        }
+
         $token = $user->createToken('spa')->plainTextToken;
 
         return response()->json([
