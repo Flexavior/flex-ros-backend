@@ -1,5 +1,25 @@
+﻿# MSS-CRM API smoke (local only). Not a substitute for PHPUnit or browser E2E.
+# Prerequisites:
+#   1. cd backend && php artisan serve   (listens on http://127.0.0.1:8000)
+#   2. php artisan migrate --force && php artisan db:seed
+#   3. Users ceo@mss.test / sales@mss.test — password: password
 $ErrorActionPreference = 'Stop'
-$base = 'http://127.0.0.1:8000/api/v1'
+$base = if ($env:SMOKE_API_BASE) { $env:SMOKE_API_BASE.TrimEnd('/') } else { 'http://127.0.0.1:8000/api/v1' }
+
+function Get-ApiErrorBody {
+    param($Exception)
+    try {
+        if ($Exception.ErrorDetails.Message) { return $Exception.ErrorDetails.Message }
+        $resp = $Exception.Exception.Response
+        if ($resp -and $resp.GetResponseStream()) {
+            $reader = New-Object System.IO.StreamReader($resp.GetResponseStream())
+            $text = $reader.ReadToEnd()
+            $reader.Close()
+            if ($text) { return $text }
+        }
+    } catch { }
+    return $Exception.Exception.Message
+}
 
 function Call-Api($Method, $Path, $Token, $Body) {
     $headers = @{ Accept = 'application/json' }
@@ -11,47 +31,83 @@ function Call-Api($Method, $Path, $Token, $Body) {
     }
     try {
         $r = Invoke-RestMethod @req
-        return @{ ok = $true; data = $r }
+        return @{ ok = $true; data = $r; status = 200 }
     } catch {
-        $status = $_.Exception.Response.StatusCode.value__
-        return @{ ok = $false; status = $status; error = $_.ErrorDetails.Message }
+        $status = $null
+        try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+        return @{
+            ok = $false
+            status = $status
+            error = (Get-ApiErrorBody $_)
+        }
     }
 }
 
-Write-Host '=== 1. Unauthenticated call (expect 401) ==='
+Write-Host "API base: $base" -ForegroundColor DarkGray
+Write-Host '=== 0. API reachable ==='
 $r = Call-Api GET '/auth/me' $null $null
+if ($null -eq $r.status) {
+    Write-Host "  FAILED: Cannot reach API. Start: php artisan serve" -ForegroundColor Red
+    Write-Host "  Detail: $($r.error)"
+    exit 1
+}
+Write-Host "  reachable (auth/me status=$($r.status)) -> PASS"
+
+Write-Host '=== 1. Unauthenticated call (expect 401) ==='
 Write-Host ("  status={0} expected=401 -> {1}" -f $r.status, $(if ($r.status -eq 401) { 'PASS' } else { 'FAIL' }))
 
 Write-Host '=== 2. Login as CEO ==='
 $r = Call-Api POST '/auth/login' $null @{ email = 'ceo@mss.test'; password = 'password' }
-if (-not $r.ok) { Write-Host ("  FAILED: {0}" -f $r.error); exit 1 }
+if (-not $r.ok) {
+    Write-Host ("  FAILED (HTTP $($r.status)): $($r.error)") -ForegroundColor Red
+    if ($r.status -eq 422 -or $r.status -eq 401) {
+        Write-Host '  Hint: run php artisan db:seed (RoleAndUserSeeder) on this database.' -ForegroundColor Yellow
+    }
+    exit 1
+}
 $ceoToken = $r.data.token
 Write-Host ("  token received, role={0} -> PASS" -f $r.data.user.role.code)
 
 Write-Host '=== 3. Login as Sales ==='
 $r = Call-Api POST '/auth/login' $null @{ email = 'sales@mss.test'; password = 'password' }
+if (-not $r.ok) {
+    Write-Host ("  FAILED (HTTP $($r.status)): $($r.error)") -ForegroundColor Red
+    exit 1
+}
 $salesToken = $r.data.token
-Write-Host ("  sales token received -> {0}" -f $(if ($r.ok) { 'PASS' } else { 'FAIL' }))
+Write-Host '  sales token received -> PASS'
 
 Write-Host '=== 4. Create a lead (sales) ==='
 $r = Call-Api POST '/leads' $salesToken @{
     name = 'Smoke Test Prospect'
     company = 'Smoke Co Ltd'
     email = 'smoke@example.com'
-    source = 'viber'
+    lead_source = 'Referrals'
+    current_stage = 'New'
+    organization_type = 'Private School'
+    product_interest = 'CRM'
+}
+if (-not $r.ok) {
+    Write-Host ("  FAILED (HTTP $($r.status)): $($r.error)") -ForegroundColor Red
+    exit 1
 }
 $leadId = $r.data.id
-Write-Host ("  lead id={0} owner={1} status={2} -> {3}" -f $leadId, $r.data.owner.name, $r.data.status, $(if ($r.ok) { 'PASS' } else { 'FAIL' }))
+Write-Host ("  lead id={0} owner={1} status={2} -> PASS" -f $leadId, $r.data.owner.name, $r.data.status)
 
 Write-Host '=== 5. Add to catalogue + convert lead to customer ==='
 $code = 'SMK-' + (Get-Date -Format 'HHmmss')
 $svc = Call-Api POST '/products-services' $ceoToken @{ code = $code; name = "Smoke Mobile App $code"; type = 'service'; price = 15000 }
-if (-not $svc.ok) { Write-Host ("  catalogue create FAILED: {0}" -f $svc.error) }
+if (-not $svc.ok) { Write-Host ("  catalogue create FAILED: $($svc.error)") }
 $svcId = $svc.data.id
 $r = Call-Api POST "/leads/$leadId/convert" $salesToken @{ product_service_ids = @($svcId) }
+if (-not $r.ok) {
+    Write-Host ("  convert FAILED (HTTP $($r.status)): $($r.error)") -ForegroundColor Red
+    exit 1
+}
 $clientId = $r.data.client_id
 $customerId = $r.data.id
-Write-Host ("  client_id={0} -> {1}" -f $clientId, $(if ($clientId -match '^CUS-\d{4}-\d{4}$') { 'PASS' } else { 'FAIL' }))
+$clientOk = $clientId -match '^\d{6}_C\d+$'
+Write-Host ("  client_id={0} -> {1}" -f $clientId, $(if ($clientOk) { 'PASS' } else { 'FAIL' }))
 
 Write-Host '=== 6. Dynamic checklists instantiated for the customer ==='
 $r = Call-Api GET "/customers/$customerId" $salesToken $null
@@ -68,7 +124,6 @@ if ($firstItem) {
     $r = Call-Api PUT "/customers/$customerId/checklist/$itemId" $salesToken @{ is_done = $true }
     Write-Host ("  item '{0}' is_done={1} -> {2}" -f $r.data.item.title, $r.data.is_done, $(if ($r.data.is_done) { 'PASS' } else { 'FAIL' }))
 
-    # Verify completion % recomputes
     $after = Call-Api GET "/customers/$customerId" $salesToken $null
     $pct = @($after.data.checklists.PSObject.Properties | ForEach-Object { $_.Value.percent })
     Write-Host ("  stage completion %: {0} -> {1}" -f ($pct -join ', '), $(if (($pct | Where-Object { $_ -gt 0 }).Count -ge 1) { 'PASS' } else { 'FAIL' }))
@@ -100,4 +155,4 @@ $r = Call-Api GET '/marketing/channels' $ceoToken $null
 Write-Host ("  channels={0}" -f $r.data.Count)
 
 Write-Host ''
-Write-Host 'SMOKE TEST COMPLETE'
+Write-Host 'SMOKE TEST COMPLETE (API only). For UI journeys see testing_agent_docs/browser-agentic-smoke.md' -ForegroundColor Green

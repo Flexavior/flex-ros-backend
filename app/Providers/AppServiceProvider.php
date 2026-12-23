@@ -8,7 +8,11 @@ use App\Models\Appointment;
 use App\Models\Engagement;
 use App\Models\Lead;
 use App\Models\MarketingCampaign;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Support\Str;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -25,6 +29,15 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        RateLimiter::for('login', function (Request $request) {
+            $email = Str::lower(trim((string) $request->input('email', '')));
+
+            return [
+                Limit::perMinute(5)->by($email.'|'.$request->ip()),
+                Limit::perMinute(20)->by((string) $request->ip()),
+            ];
+        });
+
         $notify = static function (string $reason) {
             app(CrmDashboardBroadcastService::class)->notify($reason);
         };

@@ -231,6 +231,16 @@ class LeadPicklistService
         return array_merge($prefix, ['string', 'max:'.CrmConfigLimits::PICKLIST_OPTION_MAX_LENGTH, Rule::in($allowed)]);
     }
 
+    public function requiredRule(string $key): array
+    {
+        $allowed = $this->options($key);
+        if ($allowed === []) {
+            return ['required', 'string', 'max:'.CrmConfigLimits::PICKLIST_OPTION_MAX_LENGTH];
+        }
+
+        return ['required', 'string', 'max:'.CrmConfigLimits::PICKLIST_OPTION_MAX_LENGTH, Rule::in($allowed)];
+    }
+
     /** Filter query param must match a configured option (fail closed). */
     public function assertFilterValue(string $key, ?string $value): void
     {

@@ -30,7 +30,7 @@ Route::match(['get', 'post'], 'webhooks/microsoft/graph', MicrosoftGraphWebhookC
 Route::get('integrations/microsoft/callback', [MicrosoftIntegrationController::class, 'callback']);
 
 Route::prefix('auth')->group(function () {
-    Route::post('login', [AuthController::class, 'login']);
+    Route::post('login', [AuthController::class, 'login'])->middleware('throttle:login');
     Route::get('sso/config', [AuthController::class, 'ssoConfig']);
     Route::get('sso/{provider}/redirect', [AuthController::class, 'ssoRedirect']);
     Route::get('sso/{provider}/callback', [AuthController::class, 'ssoCallback']);

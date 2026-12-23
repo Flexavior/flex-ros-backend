@@ -7,6 +7,7 @@ use App\Domain\Crm\CrmConfigLimits;
 use App\Domain\Crm\CrmListSearch;
 use App\Domain\Crm\LeadPipelineSyncService;
 use App\Domain\Crm\LeadPicklistService;
+use App\Domain\Crm\LeadFormRequirements;
 use App\Domain\Crm\LeadReopenService;
 use App\Domain\Crm\ScopeService;
 use App\Models\CrmFieldDefinition;
@@ -82,6 +83,7 @@ class LeadController extends Controller
     {
         return response()->json([
             'picklists' => $this->picklists->all(),
+            'required_fields' => LeadFormRequirements::schemaPayload(),
             'custom_fields' => [
                 'lead' => CrmFieldDefinition::where('entity', 'lead')->where('is_active', true)->orderBy('sort_order')->get(),
                 'engagement' => CrmFieldDefinition::where('entity', 'engagement')->where('is_active', true)->orderBy('sort_order')->get(),
@@ -98,14 +100,14 @@ class LeadController extends Controller
             'phone' => 'nullable|string|max:50',
             // `source` accepted for SQL reimport/API compat; persisted mirror — prefer lead_source (see LeadFieldCanonical).
             'source' => 'nullable|string|max:50',
-            'lead_source' => $this->picklists->rule('lead_source'),
-            'product_interest' => $this->picklists->rule('product_interest'),
-            'organization_type' => $this->picklists->rule('organization_type'),
+            'lead_source' => $this->picklists->requiredRule('lead_source'),
+            'product_interest' => $this->picklists->requiredRule('product_interest'),
+            'organization_type' => $this->picklists->requiredRule('organization_type'),
             'customer_segment' => $this->picklists->rule('customer_segment'),
             'geo_location' => $this->picklists->rule('geo_location'),
             'industry' => $this->picklists->rule('industry'),
             'contact_role' => $this->picklists->rule('contact_role'),
-            'current_stage' => $this->picklists->rule('current_stage'),
+            'current_stage' => $this->picklists->requiredRule('current_stage'),
             'interest_level' => $this->picklists->rule('interest_level'),
             'buying_timeline' => $this->picklists->rule('buying_timeline'),
             'primary_contact_method' => $this->picklists->rule('contact_method'),
@@ -141,8 +143,12 @@ class LeadController extends Controller
 
         $data['created_by'] = $user->id;
 
+        $contactsPayload = $data['contacts'] ?? null;
+        unset($data['contacts']);
+
         $lead = Lead::create($data);
-        $this->syncContacts($lead, $data['contacts'] ?? null);
+        $this->syncContacts($lead, $contactsPayload);
+        $this->mirrorPrimaryContactToLead($lead);
 
         $lead = $lead->load(['owner:id,name', 'customer:id,client_id', 'contacts'])->loadCount([
             'engagements as idle_touch_count' => function ($q) {
@@ -256,6 +262,7 @@ class LeadController extends Controller
         ]);
         $this->validateCustomFieldValues($data['custom_fields'] ?? null, 'lead');
         $data = $this->normalizeLeadWritePayload($data);
+        $this->validateCaptureRequired($data);
         $this->pipelineSync->syncWritableAttributes($data);
         $this->pipelineSync->backfillCustomerSegmentLabels($data);
         $this->pipelineSync->backfillOrganizationType($data);
@@ -266,9 +273,18 @@ class LeadController extends Controller
             unset($data['owner_id']);
         }
 
-        $lead->update($data);
+        $contactsPayload = null;
         if (array_key_exists('contacts', $data)) {
-            $this->syncContacts($lead, $data['contacts']);
+            $contactsPayload = $data['contacts'];
+            unset($data['contacts']);
+        }
+
+        if ($data !== []) {
+            $lead->update($data);
+        }
+        if ($contactsPayload !== null) {
+            $this->syncContacts($lead, $contactsPayload);
+            $this->mirrorPrimaryContactToLead($lead);
         }
 
         $fresh = $lead->fresh(['owner:id,name', 'contacts'])->loadCount([
@@ -484,6 +500,29 @@ class LeadController extends Controller
         $lead->contacts()->whereNotIn('id', $kept)->delete();
     }
 
+    /** Copy primary contact email/phone onto the lead when lead fields are empty (Reach rail + email). */
+    private function mirrorPrimaryContactToLead(Lead $lead): void
+    {
+        $lead->loadMissing('contacts');
+        $primary = $lead->contacts->firstWhere('is_primary', true) ?? $lead->contacts->first();
+        if (!$primary) {
+            return;
+        }
+
+        $updates = [];
+        if ($primary->email && !trim((string) $lead->email)) {
+            $updates['email'] = $primary->email;
+        }
+        if ($primary->phone && !trim((string) $lead->phone)) {
+            $updates['phone'] = $primary->phone;
+        }
+        if ($updates === []) {
+            return;
+        }
+
+        $lead->update($updates);
+    }
+
     private function validateCustomFieldValues(?array $values, string $entity): void
     {
         if ($values === null) {
@@ -526,7 +565,21 @@ class LeadController extends Controller
     /** @param  array<string, mixed>  $data */
     private function normalizeLeadWritePayload(array $data): array
     {
+        $picklistKeys = [
+            'lead_source', 'product_interest', 'organization_type', 'customer_segment',
+            'geo_location', 'industry', 'contact_role', 'current_stage', 'interest_level',
+            'buying_timeline', 'primary_contact_method', 'last_activity_outcome',
+        ];
+
         foreach ($data as $key => $value) {
+            if (in_array($key, $picklistKeys, true)) {
+                if ($value === null || $value === '') {
+                    $data[$key] = null;
+                } elseif (!is_string($value)) {
+                    $data[$key] = is_scalar($value) ? trim((string) $value) : null;
+                }
+                continue;
+            }
             if (is_string($value) && trim($value) === '') {
                 $data[$key] = null;
             }
@@ -535,6 +588,22 @@ class LeadController extends Controller
         unset($data['stage_id']);
 
         return $data;
+    }
+
+    /** @param  array<string, mixed>  $data */
+    private function validateCaptureRequired(array $data): void
+    {
+        $touched = array_intersect(array_keys($data), LeadFormRequirements::CAPTURE_FIELDS);
+        if ($touched === []) {
+            return;
+        }
+
+        $rules = [];
+        foreach (LeadFormRequirements::CAPTURE as $field) {
+            $rules[$field] = $this->picklists->requiredRule($field);
+        }
+
+        validator($data, $rules)->validate();
     }
 
     /**

@@ -16,6 +16,18 @@ class LeadCustomFieldsApiTest extends TestCase
         $this->seed(\Database\Seeders\RoleAndUserSeeder::class);
     }
 
+    /** @param  array<string, mixed>  $overrides */
+    protected function validLeadCreatePayload(array $overrides = []): array
+    {
+        return array_merge([
+            'name' => 'Test Lead',
+            'lead_source' => 'Referrals',
+            'current_stage' => 'New',
+            'organization_type' => 'Private School',
+            'product_interest' => 'CRM',
+        ], $overrides);
+    }
+
     public function test_leads_schema_includes_active_lead_custom_fields(): void
     {
         $this->seedRoles();
@@ -58,10 +70,10 @@ class LeadCustomFieldsApiTest extends TestCase
             'is_active' => true,
         ]);
 
-        $res = $this->actingAs($sales)->postJson('/api/v1/leads', [
+        $res = $this->actingAs($sales)->postJson('/api/v1/leads', $this->validLeadCreatePayload([
             'name' => 'Custom Field Lead',
             'custom_fields' => ['campaign_code' => 'EVT-2026'],
-        ]);
+        ]));
 
         $res->assertCreated()
             ->assertJsonPath('custom_fields.campaign_code', 'EVT-2026');
@@ -77,10 +89,10 @@ class LeadCustomFieldsApiTest extends TestCase
         $this->seedRoles();
         $sales = User::where('email', 'sales@mss.test')->first();
 
-        $this->actingAs($sales)->postJson('/api/v1/leads', [
+        $this->actingAs($sales)->postJson('/api/v1/leads', $this->validLeadCreatePayload([
             'name' => 'Bad Custom',
             'custom_fields' => ['not_defined' => 'x'],
-        ])->assertStatus(422)
+        ]))->assertStatus(422)
             ->assertJsonValidationErrors(['custom_fields.not_defined']);
     }
 
@@ -98,10 +110,10 @@ class LeadCustomFieldsApiTest extends TestCase
             'is_active' => true,
         ]);
 
-        $this->actingAs($sales)->postJson('/api/v1/leads', [
+        $this->actingAs($sales)->postJson('/api/v1/leads', $this->validLeadCreatePayload([
             'name' => 'Bad Select',
             'custom_fields' => ['tier' => 'Platinum'],
-        ])->assertStatus(422)
+        ]))->assertStatus(422)
             ->assertJsonValidationErrors(['custom_fields.tier']);
     }
 
@@ -118,10 +130,10 @@ class LeadCustomFieldsApiTest extends TestCase
             'is_active' => true,
         ]);
 
-        $this->actingAs($sales)->postJson('/api/v1/leads', [
+        $this->actingAs($sales)->postJson('/api/v1/leads', $this->validLeadCreatePayload([
             'name' => 'Listed Lead',
             'custom_fields' => ['campaign_code' => 'WEB-01'],
-        ])->assertCreated();
+        ]))->assertCreated();
 
         $res = $this->actingAs($sales)->getJson('/api/v1/leads');
         $row = collect($res->json('data'))->firstWhere('name', 'Listed Lead');
