@@ -177,10 +177,15 @@ class LeadController extends Controller
             },
         ]);
 
+        $reopen = app(LeadReopenService::class);
+        $linkedForShow = $reopen->resolveLinkedCustomer($lead);
+        if ($linkedForShow && !$lead->customer) {
+            $lead->setRelation('customer', $linkedForShow);
+        }
+
         $payload = $this->leadApiResource($lead, detail: true);
         $payload['legacy_picklist_warnings'] = $this->picklists->legacyWarningsForLead($lead);
 
-        $reopen = app(LeadReopenService::class);
         $payload['can_reopen_steward'] = $reopen->userMayReopen($request->user())
             && $reopen->isReopenable($lead);
         $linked = $reopen->resolveLinkedCustomer($lead);
@@ -266,6 +271,7 @@ class LeadController extends Controller
         $this->pipelineSync->syncWritableAttributes($data);
         $this->pipelineSync->backfillCustomerSegmentLabels($data);
         $this->pipelineSync->backfillOrganizationType($data);
+        $this->keepWonStageOpenUntilConvert($lead, $data);
         $this->assertLeadNotWonWithoutCustomer($lead, $data);
 
         $user = $request->user();
@@ -406,6 +412,41 @@ class LeadController extends Controller
         }
 
         return response()->json($customer, 201);
+    }
+
+    /** Link this lead to an existing customer (same lead ID; does not convert). */
+    public function linkCustomer(Request $request, Lead $lead, \App\Domain\Crm\LeadCustomerLinkService $link)
+    {
+        abort_unless($this->scopeService->canAccessLead($request->user(), $lead), 403);
+        $this->authorizeConvert($request->user());
+
+        $data = $request->validate([
+            'customer_id' => 'nullable|integer|exists:customers,id',
+            'client_id' => 'nullable|string|max:30',
+        ]);
+
+        if (empty($data['customer_id']) && empty($data['client_id'])) {
+            throw ValidationException::withMessages([
+                'client_id' => ['Provide the existing Client ID or customer ID.'],
+            ]);
+        }
+
+        $customer = $link->resolveCustomer(
+            isset($data['customer_id']) ? (int) $data['customer_id'] : null,
+            $data['client_id'] ?? null,
+        );
+
+        $linked = $link->link($lead, $customer, $request->user());
+
+        return response()->json([
+            'lead' => $this->leadApiResource($linked->load(['owner:id,name', 'customer:id,client_id,name']), detail: true),
+            'customer' => [
+                'id' => $customer->id,
+                'client_id' => $customer->client_id,
+                'name' => $customer->name,
+            ],
+            'message' => 'Lead linked to existing customer. Upload contracts if needed, then Convert.',
+        ]);
     }
 
     protected function authorizeConvert(User $user): void
@@ -624,6 +665,27 @@ class LeadController extends Controller
         }
     }
 
+    /** Won is a pipeline stage; Convert is the only close action. */
+    private function keepWonStageOpenUntilConvert(Lead $lead, array &$data): void
+    {
+        $stage = trim((string) ($data['current_stage'] ?? ''));
+        if (strcasecmp($stage, 'Won') !== 0) {
+            return;
+        }
+
+        if ($lead->status === Lead::STATUS_CONVERTED) {
+            $data['status'] = Lead::STATUS_CONVERTED;
+
+            return;
+        }
+
+        if (($data['status'] ?? null) === Lead::STATUS_CONVERTED) {
+            $data['status'] = in_array($lead->status, Lead::OPEN_STATUSES, true)
+                ? $lead->status
+                : Lead::STATUS_QUALIFIED;
+        }
+    }
+
     private function assertLeadNotWonWithoutCustomer(?Lead $lead, array $data): void
     {
         $nextStatus = $data['status'] ?? $lead?->status;
@@ -637,7 +699,7 @@ class LeadController extends Controller
         }
 
         throw ValidationException::withMessages([
-            'current_stage' => ['Use Convert to customer to close this lead. One lead ID is kept from Qualified through Convert — do not add a second row or set Won without converting.'],
+            'current_stage' => ['Use Convert to customer to close this lead. One lead ID is kept from Qualified through Convert.'],
         ]);
     }
 

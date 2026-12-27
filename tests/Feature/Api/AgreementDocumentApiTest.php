@@ -80,7 +80,7 @@ class AgreementDocumentApiTest extends TestCase
         ])->assertCreated()->assertJsonPath('type', 'renewal');
     }
 
-    public function test_lead_won_without_convert_is_rejected(): void
+    public function test_lead_won_without_convert_stays_open(): void
     {
         $this->seedRoles();
         $sales = User::where('email', 'sales@mss.test')->first();
@@ -93,7 +93,9 @@ class AgreementDocumentApiTest extends TestCase
 
         $this->actingAs($sales)
             ->putJson("/api/v1/leads/{$lead->id}", ['current_stage' => 'Won'])
-            ->assertStatus(422)
-            ->assertJsonValidationErrors(['current_stage']);
+            ->assertOk()
+            ->assertJsonPath('current_stage', 'Won');
+
+        $this->assertNotSame('converted', $lead->fresh()->status);
     }
 }

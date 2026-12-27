@@ -139,4 +139,30 @@ class LeadConversionServiceTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $service->convert($lead->fresh(), [], $user->id);
     }
+
+    public function test_conversion_reuses_linked_customer(): void
+    {
+        $user = User::factory()->create();
+        $customer = \App\Models\Customer::create([
+            'client_id' => '251201_C20',
+            'name' => 'Linked Co',
+            'status' => 'active',
+            'owner_id' => $user->id,
+            'created_by' => $user->id,
+        ]);
+        $lead = Lead::factory()->create([
+            'owner_id' => $user->id,
+            'status' => 'qualified',
+            'current_stage' => 'Won',
+            'customer_id' => $customer->id,
+        ]);
+        $customer->update(['lead_id' => $lead->id]);
+
+        $converted = app(LeadConversionService::class)->convert($lead, [], $user->id);
+
+        $this->assertSame($customer->id, $converted->id);
+        $this->assertSame('251201_C20', $converted->client_id);
+        $this->assertSame(Lead::STATUS_CONVERTED, $lead->fresh()->status);
+        $this->assertSame(1, \App\Models\Customer::query()->count());
+    }
 }

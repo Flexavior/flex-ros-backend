@@ -83,7 +83,11 @@ class ScopeService
         if ($user->hasRole(Role::SUPERVISOR)) {
             $teamUserIds = $this->teamMemberIds($user);
 
-            return in_array($customer->owner_id, $teamUserIds) || $customer->created_by === $user->id;
+            if (in_array($customer->owner_id, $teamUserIds) || $customer->created_by === $user->id) {
+                return true;
+            }
+
+            return $this->canAccessCustomerViaLinkedLead($user, $customer);
         }
 
         $visibleOwnerIds = [$user->id];
@@ -91,7 +95,11 @@ class ScopeService
             $visibleOwnerIds = array_merge($visibleOwnerIds, $user->subordinates()->pluck('id')->all());
         }
 
-        return in_array($customer->owner_id, $visibleOwnerIds) || $customer->created_by === $user->id;
+        if (in_array($customer->owner_id, $visibleOwnerIds) || $customer->created_by === $user->id) {
+            return true;
+        }
+
+        return $this->canAccessCustomerViaLinkedLead($user, $customer);
     }
 
     /**
@@ -108,7 +116,8 @@ class ScopeService
 
             return $query->where(function ($q) use ($user, $teamUserIds) {
                 $q->whereIn('owner_id', $teamUserIds)
-                  ->orWhere('created_by', $user->id);
+                  ->orWhere('created_by', $user->id)
+                  ->orWhereIn('lead_id', $this->accessibleLeadIdsQuery($user));
             });
         }
 
@@ -117,12 +126,50 @@ class ScopeService
 
             return $query->where(function ($q) use ($user, $downstreamIds) {
                 $q->whereIn('owner_id', array_merge([$user->id], $downstreamIds))
-                  ->orWhere('created_by', $user->id);
+                  ->orWhere('created_by', $user->id)
+                  ->orWhereIn('lead_id', $this->accessibleLeadIdsQuery($user));
             });
         }
 
         return $query->where(function ($q) use ($user) {
             $q->where('owner_id', $user->id)
+              ->orWhere('created_by', $user->id)
+              ->orWhereIn('lead_id', $this->accessibleLeadIdsQuery($user));
+        });
+    }
+
+    protected function canAccessCustomerViaLinkedLead(User $user, \App\Models\Customer $customer): bool
+    {
+        if (!$customer->lead_id) {
+            return false;
+        }
+
+        $lead = \App\Models\Lead::query()->find($customer->lead_id);
+
+        return $lead ? $this->canAccessLead($user, $lead) : false;
+    }
+
+    /** @return \Illuminate\Database\Eloquent\Builder<\App\Models\Lead> */
+    protected function accessibleLeadIdsQuery(User $user)
+    {
+        $query = \App\Models\Lead::query()->select('id');
+
+        if ($user->hasRole(Role::SUPERVISOR)) {
+            $teamUserIds = $this->teamMemberIds($user);
+
+            return $query->where(function ($q) use ($user, $teamUserIds) {
+                $q->whereIn('owner_id', $teamUserIds)
+                  ->orWhere('created_by', $user->id);
+            });
+        }
+
+        $visibleOwnerIds = [$user->id];
+        if ($user->hasRole(Role::SENIOR_STAFF)) {
+            $visibleOwnerIds = array_merge($visibleOwnerIds, $user->subordinates()->pluck('id')->all());
+        }
+
+        return $query->where(function ($q) use ($user, $visibleOwnerIds) {
+            $q->whereIn('owner_id', $visibleOwnerIds)
               ->orWhere('created_by', $user->id);
         });
     }
