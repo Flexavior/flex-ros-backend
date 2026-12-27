@@ -1,17 +1,13 @@
 ﻿{
-    "cr":  "CR211026-Dynamic-Dashboard-Actions-Metrics",
+    "cr":  "CR261226-Lead-Link-Existing-Customer-Won-Contract",
     "tik":  [
-                "TIK211026-025-be-dynamic-dashboard",
-                "TIK211026-026-fe-dynamic-dashboard",
-                "TIK211026-027-workspace-dynamic-dashboard-release"
+                "TIK261226-035-be-lead-link-customer",
+                "TIK261226-036-fe-won-contract-convert"
             ],
-    "synced_at_utc":  "2026-10-23T16:14:27.8935763Z",
+    "synced_at_utc":  "2026-12-25T19:52:02.6649986Z",
     "sync_mode":  "incremental",
     "source_root":  "C:\\laragon\\www\\mss-crm",
-    "mirrors":  [
-                    "P:\\ghUpload\\flex-ros-backend",
-                    "P:\\ghUpload\\flex-ros-frontend"
-                ],
-    "release_note":  "Persona-aware actionable dashboard, live comparisons, rep aggregates, conversion and revenue (auto from INDEX 2026-10-23)",
-    "last_trigger_destination":  "P:\\ghUpload\\flex-ros-frontend"
+    "release_note":  "Link lead to existing customer; Won → contract → Convert (auto from INDEX 2026-12-26)",
+    "mirror_destination":  "P:\\ghUpload\\flex-ros-backend",
+    "stamp_source":  "C:\\laragon\\www\\mss-crm\\governance\\tickets\\sync-governance-stamp.json"
 }

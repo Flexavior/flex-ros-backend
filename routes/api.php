@@ -73,6 +73,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('leads', LeadController::class)->middleware('crm.sales');
     Route::post('leads/{lead}/engagements', [LeadController::class, 'storeEngagement'])->middleware('crm.sales');
     Route::post('leads/{lead}/convert', [LeadController::class, 'convert'])->middleware('crm.sales');
+    Route::post('leads/{lead}/link-customer', [LeadController::class, 'linkCustomer'])->middleware('crm.sales');
     Route::post('leads/{lead}/reopen', [LeadController::class, 'reopen'])->middleware('crm.sales');
 
     // Appointments
